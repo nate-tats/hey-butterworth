@@ -7,6 +7,7 @@ Run from anywhere (`python ml/train.py`); manifest paths are resolved from the r
 |---|---|---|
 | `features.py` | **Spectrogram conversion + augmentation** | Front end (`logmel`: 16 kHz audio -> 40 log-mel bins every 10 ms, `StreamingFrontend`), manifest I/O, wake-phrase spans, waveform augmentation toward the ESP32 MEMS mic, SpecAugment, training batches (`BatchMaker`, `batches`), fixed val set (`eval_set`), spectrogram export |
 | `train.py` | **CNN + training** | 1D temporal CNN (`build_model`, Keras), exact streaming inference (`StreamingButterworth`), training loop and val report |
+| `baseline.py` | **Baseline** | Logistic regression on time-pooled log-mels, same data and val set as the CNN (numpy + scipy only) |
 | `test_streaming.py` | test | Streaming front end and CNN match the batch/Keras versions exactly |
 | `analyze_run.py` | analysis | Loss/accuracy/AUC curves (train vs val) and a text summary for a run |
 
@@ -21,6 +22,7 @@ python ml/features.py export --preview 4           # clean spectrograms -> datas
 python ml/features.py spans                        # wake-phrase spans -> dataset/manifest_v2_spans.csv + review sheets
 python ml/train.py                                 # train: 40 epochs x 200 batches of 128 -> runs/<time>/
 python ml/train.py --epochs 2 --steps 20           # quick check
+python ml/baseline.py                              # baseline: 100 batches of 128 -> runs/baseline-<time>/
 python ml/test_streaming.py                        # needs TensorFlow
 python ml/analyze_run.py [runs/<time> ...]         # curves -> runs/<time>/training_curves.png (default: latest run)
 ```
@@ -145,49 +147,63 @@ yet carry over well to the real mic and voices. False accepts are close to zero 
 the threshold; choose it by false accepts per hour with `StreamingButterworth` (above). More wake recordings on
 the ESP32 mic would help most, since only about 170 of the 2,372 wake clips are real.
 
-## Wake-phrase spans (features.py spans)
+## Baseline (baseline.py)
 
-Training needs to know where "hey Butterworth" sits in each wake clip, so a crop never cuts it. `spans` finds the
-phrase in every wake clip, writes `dataset/manifest_v2_spans.csv` (`--manifest`, default manifest_v2, plus `on`/`off` columns, in samples),
-and draws review sheets of every real recording (plus any clip over the 1.03 s limit) into `dataset/span_review/`.
+A reference point for the CNN. It uses the same manifest, spans, augmenter, `BatchMaker` and `eval_set` as `train.py`
+(same `--seed` gives the same batches and val crops), so its numbers compare directly with the CNN's.
 
-- Detection uses energy in the 125-7500 Hz speech band (the MEMS clips have rumble below 125 Hz), relative to each
-  clip's noise floor; clicks shorter than 50 ms are ignored.
-- **span_review/** (not tracked): `sheet_NN.png` spectrograms with the detected start/end as cyan lines, title in red if
-  the phrase is over the limit; `index.csv` maps sheet + panel number to the file and span.
-- Fix a wrong span by adding a row to `dataset/span_overrides.csv` (`path,on_s,off_s,note`, seconds), then rerun
-  `spans`. Overrides win over detection.
-- Clips over 1.03 s are not used as positives (no streaming window would contain the whole phrase).
-- `train.py` uses `manifest_v2_spans.csv` by default when it exists. `manifest_v1_spans.csv` is kept for the v1 runs;
-  its rows are identical in v2.
+- **Features:** each (124, 40) window is pooled over time into the mean, std and max of each mel bin (120 numbers).
+  Word order is discarded.
+- **Model:** standardise, then logistic regression with L2 (`--l2`, default 1e-3), fitted by L-BFGS. 121 parameters.
+- **Training data:** `--batches` x `--batch` augmented examples (default 100 x 128), built up front.
+- **Output:** `runs/baseline-<time>/` with `model.npz` (`w`, `b`, `mu`, `sd`), `val_report.json` (same format as the
+  CNN's, including `false_accept_by_phrase`) and `config.json`. There is no loader or inference script yet.
 
-## Reproducibility
+Results (seed 0, threshold 0.5, 5,229 val clips). The train split has 21,851 clips; 11 wake clips over 1.03 s are skipped.
 
-Every training example draws from its own generator, `features.example_rng(seed, batch, slot)`, so batch `b` is the
-same on every run, in any worker and in any order (`BatchMaker.make(b)`; `batches(..., start=b)` resumes at `b`).
-`build_augmenter(seed)` fixes the EQ banks and `eval_set(seed)` the val crops. `train.py` also seeds TensorFlow and
-turns on deterministic ops, so the same `--seed` gives identical weights (checked). The split itself is fixed by
-`SEED` in `helpers/build_manifest.py`.
-
-## Spectrogram export (features.py export)
-
-Converts clips to (148, 40) log-mel spectrograms with `logmel()`, the same code training uses, without augmentation:
-for baselines, evaluation and inspection.
-
-```
-python ml/features.py export
-python ml/features.py export --manifest dataset/manifest_v1.csv --float16 --preview 4
-```
-
-Writes to `dataset/spectrograms/`: `features.npy` (N, 148, 40), `index.csv` (row, path, cls, label_id, target, split, ok)
-and `frontend.json`. Load with `np.load("features.npy", mmap_mode="r")`. Clips that aren't 1.5 s are trimmed or padded
-with -70 dBFS noise; files that fail to load are reported and marked `ok=0`. About 2 minutes and 640 MB (320 MB with
-`--float16`) for the full 27k-clip dataset.
-
-| Flag | Default | Description |
+| | 100 batches (12.8 K examples) | 400 batches (51.2 K examples) |
 |---|---|---|
-| `--dataset` | `dataset` | Dataset root holding `processed/` |
-| `--manifest` | none | Manifest CSV, paths relative to the repo root. Default: all wavs in `processed/` |
-| `--out` | `<dataset>/spectrograms` | Output folder |
-| `--float16` | off | Store features as float16 |
-| `--preview` | `0` | Save K example spectrogram images per class |
+| train AUC / acc | 0.890 / 0.828 | 0.887 / 0.827 |
+| **val AUC** / acc | **0.898** / 0.782 | **0.894** / 0.771 |
+
+| Val group (n) | 100 batches | 400 batches |
+|---|---|---|
+| false reject `ww/generated` (200) | 0.015 | 0.020 |
+| false reject `ww/mems` (61) | 0.689 | 0.689 |
+| false accept `sp/generated` (950) | 0.499 | 0.501 |
+| false accept `sp/public` (2297) | 0.262 | 0.284 |
+| false accept `sp/mems` (156) | 0.058 | 0.077 |
+| false accept `bg/mems` (497) | 0.016 | 0.014 |
+| false accept `bg/phone` (1064) | 0.001 | 0.004 |
+| false accept `bg/public` (4) | 0.000 | 0.000 |
+
+Reading it:
+- Val AUC is about 0.90 and matches train AUC, so the model is limited by what it can express, not overfitting.
+  Four times the data changed nothing (0.898 vs 0.894 is noise).
+- It separates speech from background (bg false accepts near 0) but not the wake phrase from other speech:
+  about half of the generated near-miss negatives (`hey butter`, `hi butterworth`, ...) fire, and a quarter of public speech.
+- Real MEMS wake clips are missed 69% of the time while MEMS speech and background are rarely accepted, so MEMS
+  scores are low overall. This points to a domain/level mismatch (EQ toward the MEMS mic, placeholder noise floor).
+  n=61, so one clip is about 1.6 points.
+- Val accuracy is lower than AUC suggests because val is about 5% wake while training batches are about 30%, so a
+  fixed 0.5 threshold over-fires on val.
+
+### Baseline vs CNN v1 vs CNN v2 (threshold 0.5)
+
+The baseline (100 batches) and v1 columns are each run's own report on the v1 val set. The v2 column is from the v2
+comparison above, on the v2 val set (more real wake clips, `nat` crops shifted slightly), so the rows are close
+but not identical. The baseline has not been rerun on v2 (the audio isn't on this machine). `n/a` = not reported.
+
+| | baseline | CNN v1 (`full-20261109-1509`) | CNN v2 (`full-v2-20261111-1544`) |
+|---|---|---|---|
+| val AUC | 0.898 | 0.994 | 0.9996 |
+| real wake missed (`ww/mems`) | 68.9% (n=61) | 18.0% (n=61) | 1.1% (n=90, v2 val) |
+| false reject `ww/generated` (200) | 1.5% | 1.0% | n/a |
+| false accept `sp/generated` (950) | 49.9% | 1.7% | n/a |
+| false accept `sp/public` (2297) | 26.2% | 0.6% | n/a |
+| false accept `sp/mems` (156) | 5.8% | 0% | 4.5% |
+| false accept "hi butterworth" (300) | 87.0% | 4.7% | 16.7% |
+
+The baseline-to-CNN gap is largest on the near-miss phrases, which is the temporal structure the pooled features
+throw away. v1 to v2 trades a few points of false accepts on "hi butterworth" and `sp/mems` at 0.5 for far fewer
+missed real wake clips; the v2 scores sit higher, so its threshold needs raising (see the v2 results above).

@@ -19,3 +19,6 @@ venv/
 
 # review sheets from ml/features.py spans
 dataset/span_review/
+
+best.keras
+.gitignore

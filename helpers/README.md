@@ -1,6 +1,8 @@
 # helpers
 
-Five scripts for building and checking the dataset. They work on the `dataset/` folder at the repo root:
+Five scripts for building and checking the dataset, plus two for putting the model on the ESP32
+(`keras_to_tflite.py`, `firmware_replay.py`; see the end of this file and `firmware/README.md`).
+The dataset scripts work on the `dataset/` folder at the repo root:
 
 ```
 dataset/
@@ -128,3 +130,43 @@ The rules (`CONFIGS`, the generated wake block settings) are constants at the to
 | `--version` | latest (`v2`) | Split version from `CONFIGS` |
 | `--write` | off | Write the CSV instead of a dry run |
 | `--check` | off | Rebuild only the clips in the existing CSV and report rows whose split or fields differ |
+
+## keras_to_tflite.py
+
+Converts the trained model to full-int8 TFLite for the ESP32 and writes the C headers the sketch builds from.
+Calibrates the int8 ranges on val windows (needs the dataset on disk and TensorFlow), then prints Keras vs int8 AUC,
+accuracy and error rates on val, and the TFLite ops the firmware must register.
+Writes `butterworth.tflite`, `model_data.h` and `frontend_tables.h` (Hann window and mel filters from `ml/features.py`)
+into `firmware/butterworth_wake/`. Re-run after every retrain.
+
+```
+python helpers/keras_to_tflite.py
+python helpers/keras_to_tflite.py --model runs/<time>/best.keras
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--model` | `ml/best.keras` | Keras model to convert |
+| `--manifest` | `manifest_v2_spans.csv` (as `train.py`) | Manifest whose val split is used for calibration and checks |
+| `--out` | `firmware/butterworth_wake` | Where the model and headers go |
+| `--n-calib` | `500` | Val windows used to calibrate (half wake) |
+| `--seed` | `0` | Val crops and calibration sample |
+
+## firmware_replay.py
+
+Parity test for `firmware/butterworth_wake`. Sends clips to the board over serial in place of the mic, gets back the
+board's log-mel frames and probabilities, and compares them with `features.logmel()`, the int8 `.tflite` and Keras.
+Prints PASS/FAIL per clip. Close the Serial Monitor first.
+
+```
+python helpers/firmware_replay.py                    # 2 random val clips per class
+python helpers/firmware_replay.py --wav a.wav b.wav
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--wav` | random val clips | Clips to replay (up to 3 s each) |
+| `--n` | `2` | Default clips per class |
+| `--tflite` | `firmware/butterworth_wake/butterworth.tflite` | Model to compare against (must be the one flashed) |
+| `--keras` | `ml/best.keras` | Also show Keras probabilities (skipped if missing) |
+| `--port` | auto | Serial port |

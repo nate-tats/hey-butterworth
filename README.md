@@ -7,9 +7,9 @@ Design doc: [`Butterworth.md`](Butterworth.md).
 Butterworth.md  design doc
 docs/           Word original of the design doc
 dataset/        README + manifest_v1.csv (tracked); audio in processed/ and raw/ (download, not tracked)
-helpers/        dataset tools: record from the ESP32, convert, generate Piper speech, build the manifest, report
+helpers/        dataset tools (record, convert, generate, manifest, report) + model -> ESP32 (keras_to_tflite, firmware_replay)
 ml/             features.py (spectrograms + augmentation), train.py (CNN + training), streaming test
-firmware/       ESP32 sketches (recording, I2S probes) and a serial test script
+firmware/       ESP32 sketches: butterworth_wake (wake-word detector), recording; see firmware/README.md
 ```
 
 ## Setup

@@ -10,8 +10,8 @@ Pooling throws away word order, so this shows how much of the CNN's score comes
 from temporal structure and how much from "speech-like spectrum vs not".
 Needs only numpy + scipy (no TensorFlow, no scikit-learn).
 
-  python ml/log_regression_baseline.py                  # 100 batches of 128
-  python ml/log_regression_baseline.py --batches 400    # more training examples
+  python ml/baseline.py                  # 100 batches of 128
+  python ml/baseline.py --batches 400    # more training examples
 
 Writes runs/baseline-<time>/: model.npz, val_report.json (same format as the
 CNN's), config.json (arguments, git commit, train/val AUC and accuracy).
